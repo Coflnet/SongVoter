@@ -18,7 +18,7 @@ using Microsoft.Extensions.Configuration;
 namespace Coflnet.SongVoter.Service;
 
 // Only fixed provider endpoints are called. OAuth credentials never reach the browser.
-public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory clients)
+public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory clients, MusicPlatforms platforms)
 {
     public record Pending(string ProofHash, string Verifier, bool Native, string Language, DateTime TokenExpiry, string ReceiptHash = null);
     public record MusicList(string Id, string Name);
@@ -32,10 +32,19 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
     public static string PendingMarker(string state) => "songvoter-import-pending:" + Hash(state);
     public static string Hash(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     public static string Random() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-    public string ClientId(string provider) => config[provider == "youtube" ? "google:clientid" : "spotify:clientid"];
+    private string ClientId(string provider) => config[provider == "youtube" ? "google:clientid" : "spotify:clientid"];
     private string ClientSecret(string provider) => config[provider == "youtube" ? "google:clientsecret" : "spotify:clientsecret"];
-    public bool Configured(string provider) => !string.IsNullOrWhiteSpace(ClientId(provider)) && !string.IsNullOrWhiteSpace(ClientSecret(provider));
+    public bool Enabled(string provider) => Platform(provider) != Platforms.Spotify || platforms.SpotifyEnabled;
+    public bool Configured(string provider) => Enabled(provider) && !string.IsNullOrWhiteSpace(ClientId(provider)) && !string.IsNullOrWhiteSpace(ClientSecret(provider));
     public static string Callback(string provider) => $"https://songvoter.party/api/import/{provider}/callback";
+
+    public Platforms RequireEnabled(string provider)
+    {
+        var platform = Platform(provider);
+        if (platform == Platforms.Spotify && !platforms.SpotifyEnabled)
+            throw new ApiException(HttpStatusCode.ServiceUnavailable, "Spotify import is unavailable. Try a YouTube playlist.");
+        return platform;
+    }
 
     // Use the deployment's stable secret so encrypted credentials survive pod replacement.
     public string Protect(string value)
@@ -59,7 +68,7 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
 
     public async Task<(string Url, string State)> Start(User user, string provider, string proof, bool native, string language)
     {
-        var platform = Platform(provider);
+        var platform = RequireEnabled(provider);
         if (!Configured(provider)) throw new ApiException(HttpStatusCode.ServiceUnavailable, "Account import is not connected yet. You can still import a YouTube playlist link.");
         await db.Set<Oauth2Token>().Where(t => t.ExternalId.StartsWith("songvoter-import-pending:") && t.Expiration < DateTime.UtcNow).ExecuteDeleteAsync();
         var state = Random();
@@ -81,7 +90,7 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
 
     public async Task<string> CallbackResult(string provider, string state, string code, string error)
     {
-        var platform = Platform(provider);
+        var platform = RequireEnabled(provider);
         var marker = PendingMarker(state ?? "");
         var pending = await db.Set<Oauth2Token>().SingleOrDefaultAsync(t => t.ExternalId == marker && t.Platform == platform && t.Expiration > DateTime.UtcNow);
         if (pending == null) return "/app?oauthError=expired";
@@ -110,7 +119,7 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
 
     public async Task Complete(int userId, string provider, string state, string proof, string receipt)
     {
-        var platform = Platform(provider);
+        var platform = RequireEnabled(provider);
         using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         var marker = PendingMarker(state);
         var token = await db.Set<Oauth2Token>().SingleOrDefaultAsync(t => t.User.Id == userId && t.ExternalId == marker && t.Platform == platform && t.Expiration > DateTime.UtcNow);
@@ -180,7 +189,7 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
 
     public async Task<ListPage> Lists(int userId, string provider, string cursor)
     {
-        Platform(provider);
+        RequireEnabled(provider);
         var access = await Access(userId, provider);
         var json = await Get(provider, provider == "youtube" ? $"playlists?part=snippet&mine=true&maxResults=50&pageToken={Cursor(cursor)}" : $"me/playlists?limit=50&offset={Offset(cursor)}", access);
         var lists = new List<MusicList>();
@@ -196,7 +205,7 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
 
     public async Task<SongPage> ReadSongs(int userId, string provider, string list, string cursor, bool publicLink)
     {
-        Platform(provider);
+        RequireEnabled(provider);
         if (!Regex.IsMatch(list, provider == "spotify" ? "^(liked|[A-Za-z0-9]{22})$" : "^(liked|[A-Za-z0-9_-]{10,100})$"))
             throw new ApiException(HttpStatusCode.BadRequest, "Choose a playlist or paste its full link.");
         var token = publicLink && provider == "youtube" ? null : await Access(userId, provider);
@@ -228,7 +237,10 @@ public class MusicImport(SVContext db, IConfiguration config, IHttpClientFactory
             if (orderedIds.Length == 0) return new([], Next(result, provider, 0));
             videos = await Get(provider, "videos?part=snippet,contentDetails,status&id=" + string.Join(",", orderedIds) + key, token);
         }
-        var songs = videos.GetProperty("items").EnumerateArray().Where(v => v.GetProperty("status").GetProperty("embeddable").GetBoolean()).Select(v => {
+        var songs = videos.GetProperty("items").EnumerateArray().Where(v =>
+            v.GetProperty("status").GetProperty("embeddable").GetBoolean() &&
+            !(v.GetProperty("contentDetails").TryGetProperty("contentRating", out var rating) &&
+              rating.TryGetProperty("ytRating", out var age) && age.GetString() == "ytAgeRestricted")).Select(v => {
             var snippet = v.GetProperty("snippet");
             var thumbs = snippet.GetProperty("thumbnails");
             return new ExternalSong { Platform = Platforms.Youtube, ExternalId = v.GetProperty("id").GetString(), Title = snippet.GetProperty("title").GetString(),

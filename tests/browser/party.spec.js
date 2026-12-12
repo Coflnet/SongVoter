@@ -100,7 +100,7 @@ test('an invalid QR invite shows a recoverable join screen', async ({page}) => {
   await expect(page.getByRole('button',{name:'Join',exact:true})).toBeVisible();
 });
 
-for (const provider of ['youtube', 'spotify']) {
+for (const provider of process.env.SPOTIFY_TEST === 'true' ? ['youtube', 'spotify'] : ['youtube']) {
   test(`${provider} OAuth return keeps the QR guest profile and imports a selected list`, async ({page}) => {
     const host = await hostSession();
     let guestToken, proof, connected = false;

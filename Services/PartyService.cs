@@ -9,9 +9,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Coflnet.SongVoter.Service;
 
-public class PartyService(SVContext db)
+public class PartyService(SVContext db, MusicPlatforms platforms)
 {
     public const int FavouriteLimit = 30;
+    public const int QueueLimit = 500;
     public async Task<Party> GetUserParty(User user, bool allowNull = false)
     {
         var party = await db.Parties.Include(p => p.Members).Include(p => p.Creator)
@@ -20,7 +21,8 @@ public class PartyService(SVContext db)
         return party;
     }
 
-    public Task<List<PartySong>> Songs(Party party) => db.PartySongs.Where(s => s.PartyId == party.Id)
+    public Task<List<PartySong>> Songs(Party party, bool includeUnavailable = false) => db.PartySongs.Where(s => s.PartyId == party.Id &&
+        (includeUnavailable || platforms.SpotifyEnabled || s.Song.ExternalSongs.Any(e => e.Platform == Platforms.Youtube)))
         .Include(s => s.UpVoters).Include(s => s.DownVoters).Include(s => s.Song).ThenInclude(s => s.ExternalSongs).ToListAsync();
 
     public static double Score(PartySong song, Party party, IReadOnlyCollection<PartySong> queue)
@@ -49,9 +51,9 @@ public class PartyService(SVContext db)
     {
         var songIds = ids.Distinct().ToArray();
         var songs = await db.Songs.Where(s => songIds.Contains(s.Id)).Include(s => s.ExternalSongs).ToListAsync();
-        if (songs.Count != songIds.Length) throw new ApiException(HttpStatusCode.NotFound, "Song not found.");
+        if (songs.Count != songIds.Length || songs.Any(s => !platforms.Allows(s))) throw new ApiException(HttpStatusCode.NotFound, "Song not found.");
         var queue = await Songs(party);
-        if (queue.Count + songs.Count(s => queue.All(q => q.SongId != s.Id)) > 500)
+        if (queue.Count + songs.Count(s => queue.All(q => q.SongId != s.Id)) > QueueLimit)
             throw new ApiException(HttpStatusCode.BadRequest, "This party's queue is full.");
         if (queue.Count(q => q.UpVoters.Contains(user)) + songs.Count(s => !queue.Any(q => q.SongId == s.Id && q.UpVoters.Contains(user))) > FavouriteLimit)
             throw new ApiException(HttpStatusCode.BadRequest, $"Choose up to {FavouriteLimit} favourites for this party.");

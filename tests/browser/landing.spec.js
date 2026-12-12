@@ -48,7 +48,7 @@ test('German browser gets localized landing and app, with a language switch', as
     await page.locator('flt-semantics-placeholder').evaluate(element => element.click());
     await expect(page.getByRole('button', {name: 'Beitreten', exact:true})).toBeVisible({timeout:45000});
     await expect(page.getByRole('button', {name:'YouTube',exact:true})).toBeVisible();
-    await expect(page.getByRole('button', {name:'Spotify',exact:true})).toBeVisible();
+    await expect(page.getByRole('button', {name:'Spotify',exact:true})).toHaveCount(process.env.SPOTIFY_TEST === 'true' ? 1 : 0);
     await page.screenshot({path:'test-results/german-app.png'});
     await page.getByRole('button', {name:'YouTube-Playlistlink verwenden',exact:true}).click();
     await page.getByRole('textbox', {name:'Playlistlink',exact:true}).fill('https://unrelated.example/playlist');

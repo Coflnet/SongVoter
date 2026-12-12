@@ -82,6 +82,7 @@ public class Startup(IConfiguration configuration)
             .AllowAnyHeader().AllowAnyMethod()));
         services.AddDbContext<SVContext>(options => options.UseNpgsql(configuration["DB_CONNECTION"]));
         services.AddSingleton<IDService>();
+        services.AddSingleton<MusicPlatforms>();
         services.AddSingleton<SongTransformer>();
         services.AddSingleton<GuestAuthentication>();
         services.AddScoped<IMusicCatalog, YoutubeCatalog>();

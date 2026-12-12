@@ -7,19 +7,18 @@ using Coflnet.SongVoter.Transformers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
 
 namespace Coflnet.SongVoter.Controllers;
 
 [ApiController, Authorize, Route("api/songs")]
-public class SongApiController(SVContext db, IDService ids, SongCatalog catalog, SongTransformer transformer) : ControllerBase
+public class SongApiController(SVContext db, IDService ids, SongCatalog catalog, SongTransformer transformer, MusicPlatforms platforms) : ControllerBase
 {
     public record ImportRequest([Required, StringLength(2048, MinimumLength = 1)] string Url);
 
     [HttpPost("import")]
     public async Task<IActionResult> Import(ImportRequest request)
     {
-        var (platform, id) = SongCatalog.ParseLink(request.Url.Trim());
+        var (platform, id) = SongCatalog.ParseLink(request.Url.Trim(), platforms.SpotifyEnabled);
         return Ok(transformer.ToApiSong(await catalog.Resolve(platform, id)));
     }
 
@@ -47,6 +46,6 @@ public class SongApiController(SVContext db, IDService ids, SongCatalog catalog,
     public async Task<IActionResult> Get(string songId)
     {
         var song = await db.Songs.Include(s => s.ExternalSongs).FirstOrDefaultAsync(s => s.Id == ids.FromHash(songId));
-        return song == null ? NotFound() : Ok(transformer.ToApiSong(song));
+        return song == null || !platforms.Allows(song) ? NotFound() : Ok(transformer.ToApiSong(song));
     }
 }

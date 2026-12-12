@@ -2,7 +2,7 @@
 
 A collaborative automatic DJ: guests scan a QR at **songvoter.party**, choose
 favourite songs, and the host's Android app plays the room's queue through
-YouTube or Spotify. The shared Flutter client is in `../song_voter`; deployment
+YouTube or switches to local files. The shared Flutter client is in `../song_voter`; deployment
 is in `../fleet/songvoter`.
 
 Guests never need a manual sign-in. The client saves a random 256-bit device
@@ -25,7 +25,9 @@ multiple profiles belong to different people.
 Only the event owner can advance playback, end the event, refresh an invite, or
 remove a participant. Advancing claims a database playback version before
 updating the current track, so duplicated/delayed SDK callbacks cannot skip
-songs. Unconnected sources remain visible and are skipped by playback.
+songs. The host can include an `unavailable` array of song IDs in
+`POST /api/party/next` to skip unavailable videos for that advance. Skipped
+songs retain their play counts and votes.
 
 ## Run
 
@@ -61,11 +63,15 @@ docker compose up -d
 
 ## Configuration and deployment
 
-YouTube metadata needs `youtube__apiKey`. Spotify metadata uses
-`spotify__clientid` and `spotify__clientsecret`. Native playback uses official
-provider players on the host, with the Spotify app's own authorization; no
-Spotify client secret goes to the frontend. Configure the native Spotify
-redirect and signing fingerprint as described in the client README.
+YouTube metadata needs `youtube__apiKey`. Spotify is disabled by default.
+Set `spotify__enabled=true` only in an isolated private test deployment.
+Spotify metadata there uses `spotify__clientid` and `spotify__clientsecret`.
+Configure Spotify authorization and the native redirect and signing fingerprint
+as described in the client README.
+
+With Spotify disabled, `GET /api/import/spotify/lists` reports whether the
+profile has a saved connection with `available: false` and an empty list.
+`DELETE /api/import/spotify` still disconnects the account.
 
 The existing OpenBao provider accepts `OPENBAO__ADDR`, `OPENBAO__AUTH_PATH`,
 `OPENBAO__ROLE`, `OPENBAO__PATH`, `OPENBAO__TOKEN_PATH`, and

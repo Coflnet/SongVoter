@@ -14,40 +14,44 @@ using Microsoft.EntityFrameworkCore;
 namespace Coflnet.SongVoter.Controllers;
 
 [ApiController, Authorize, Route("api/party")]
-public class PartyController(SVContext db, IDService ids, SongTransformer transformer, PartyService parties) : ControllerBase
+public class PartyController(SVContext db, IDService ids, SongTransformer transformer, PartyService parties, MusicPlatforms music) : ControllerBase
 {
     public record CreateRequest([Required, StringLength(30, MinimumLength = 1)] string Name,
         [Required, MinLength(1)] Models.SongPlatform[] SupportedPlatforms);
     public record AdvanceRequest([Range(0, int.MaxValue)] int Version);
+    public record NextRequest([Range(0, int.MaxValue)] int Version, [MaxLength(PartyService.QueueLimit)] string[] Unavailable = null);
     private async Task<User> CurrentUser() => await db.Users.FindAsync(ids.UserId(this));
 
-    private async Task<object> Snapshot(Party party, User user)
+    private async Task<object> Snapshot(Party party, User user, HashSet<int> unavailable = null)
     {
         var songs = await parties.Songs(party);
         var ranked = PartyService.Ranked(party, songs).ToList();
+        var current = songs.FirstOrDefault(s => s.SongId == party.CurrentSongId);
         var invite = await db.Invites.Where(i => i.Party == party && i.ValidUntil > DateTime.UtcNow).OrderByDescending(i => i.ValidUntil).FirstOrDefaultAsync();
         return new {
             id = ids.ToHash(party.Id), party.Name, ownerId = ids.ToHash(party.Creator.Id),
-            members = party.Members.Count + 1, platforms = transformer.SplitPlatforms(party.SupportedPlatforms),
+            members = party.Members.Count + 1, platforms = transformer.SplitPlatforms(music.Available(party.SupportedPlatforms)),
             joinUrl = invite == null ? null : $"https://songvoter.party/join/{invite.Code}",
             code = invite?.Code, version = party.PlaybackVersion,
-            currentSong = transformer.ToApiSong(songs.FirstOrDefault(s => s.SongId == party.CurrentSongId)?.Song),
-            nextSong = transformer.ToApiSong(NextSong(party, ranked)?.Song),
+            currentSong = transformer.ToApiSong(current != null && (music.SpotifyEnabled || Playable(party, current)) ? current.Song : null),
+            nextSong = transformer.ToApiSong(NextSong(party, ranked, unavailable)?.Song),
             queue = ranked.Select(s => new {
                 song = transformer.ToApiSong(s.Song), score = Math.Round(PartyService.Score(s, party, songs), 3),
                 votes = s.UpVoters.Count(u => u.Id == party.Creator.Id || party.Members.Any(m => m.Id == u.Id)),
                 favourite = s.UpVoters.Any(u => u.Id == user.Id), played = s.PlayedTimes,
-                playable = s.Song.ExternalSongs.Any(e => party.SupportedPlatforms.HasFlag(e.Platform))
+                playable = Playable(party, s)
             })
         };
     }
 
-    private static PartySong NextSong(Party party, IReadOnlyCollection<PartySong> ranked)
+    private bool Playable(Party party, PartySong song) =>
+        song.Song.ExternalSongs.Any(e => music.Available(party.SupportedPlatforms).HasFlag(e.Platform));
+
+    private PartySong NextSong(Party party, IReadOnlyCollection<PartySong> ranked, HashSet<int> unavailable)
     {
         PartySong repeat = null;
         foreach (var song in ranked) {
-            if (!song.Song.ExternalSongs.Any(e => party.SupportedPlatforms.HasFlag(e.Platform))
-                || PartyService.Score(song, party, ranked) <= 0) continue;
+            if (unavailable?.Contains(song.SongId) == true || !Playable(party, song) || PartyService.Score(song, party, ranked) <= 0) continue;
             if (song.SongId != party.CurrentSongId) return song;
             repeat = song;
         }
@@ -72,16 +76,16 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
         using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         var user = await CurrentUser();
         if (await parties.GetUserParty(user, true) != null) return Conflict("Leave your current party first.");
-        var platforms = transformer.CombinePlatforms(request.SupportedPlatforms);
-        if ((platforms & ~(Models.SongPlatform.Youtube | Models.SongPlatform.Spotify)) != 0 || platforms == 0)
-            return BadRequest("Choose YouTube, Spotify, or both.");
-        var party = new Party { Creator = user, Name = request.Name.Trim(), SupportedPlatforms = (Platforms)platforms, Members = [] };
+        var platforms = music.Available((Platforms)transformer.CombinePlatforms(request.SupportedPlatforms));
+        if ((platforms & ~(Platforms.Youtube | Platforms.Spotify)) != 0 || platforms == 0)
+            return BadRequest(music.SpotifyEnabled ? "Choose YouTube, Spotify, or both." : "Choose YouTube for your party.");
+        var party = new Party { Creator = user, Name = request.Name.Trim(), SupportedPlatforms = platforms, Members = [] };
         if (party.Name.Length == 0) return BadRequest("Give your party a name.");
         db.Add(party);
         db.Add(NewInvite(party, user));
         await db.SaveChangesAsync();
         var favourites = await parties.Favourites(user);
-        await parties.Add(party, user, favourites.Songs.Take(PartyService.FavouriteLimit).Select(s => s.Id));
+        await parties.Add(party, user, favourites.Songs.Where(music.Allows).Take(PartyService.FavouriteLimit).Select(s => s.Id));
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return Ok(await Snapshot(party, user));
@@ -104,7 +108,7 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
             party.Members.Add(user);
             invite.UsageCount++;
             var favourites = await parties.Favourites(user);
-            await parties.Add(party, user, favourites.Songs.Take(PartyService.FavouriteLimit).Select(s => s.Id));
+            await parties.Add(party, user, favourites.Songs.Where(music.Allows).Take(PartyService.FavouriteLimit).Select(s => s.Id));
             await db.SaveChangesAsync();
         }
         await transaction.CommitAsync();
@@ -131,7 +135,7 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
         var party = await parties.GetUserParty(user);
         var favourites = await parties.Favourites(user);
         var newIds = songIds.Select(ids.FromHash).Distinct().Except(favourites.Songs.Select(s => s.Id)).ToArray();
-        if (favourites.Songs.Count + newIds.Length > PartyService.FavouriteLimit) return BadRequest("Your favourites are full. Remove a song before adding another.");
+        if (favourites.Songs.Count(music.Allows) + newIds.Length > PartyService.FavouriteLimit) return BadRequest("Your favourites are full. Remove a song before adding another.");
         await parties.Add(party, user, songIds.Select(ids.FromHash));
         foreach (var song in await db.Songs.Where(s => newIds.Contains(s.Id)).ToListAsync()) favourites.Songs.Add(song);
         await db.SaveChangesAsync();
@@ -144,7 +148,7 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
     {
         var user = await CurrentUser();
         var party = await parties.GetUserParty(user);
-        var entry = (await parties.Songs(party)).FirstOrDefault(s => s.SongId == ids.FromHash(songId));
+        var entry = (await parties.Songs(party, includeUnavailable: true)).FirstOrDefault(s => s.SongId == ids.FromHash(songId));
         if (entry == null) return NotFound();
         entry.UpVoters.Remove(user);
         entry.DownVoters.Remove(user);
@@ -156,29 +160,30 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
     }
 
     [HttpPost("next")]
-    public Task<IActionResult> Next(AdvanceRequest request) => Advance(request, local: false);
+    public Task<IActionResult> Next(NextRequest request) => Advance(request.Version, local: false, request.Unavailable);
 
     [HttpPost("local")]
-    public Task<IActionResult> Local(AdvanceRequest request) => Advance(request, local: true);
+    public Task<IActionResult> Local(AdvanceRequest request) => Advance(request.Version, local: true);
 
-    private async Task<IActionResult> Advance(AdvanceRequest request, bool local)
+    private async Task<IActionResult> Advance(int version, bool local, string[] unavailableIds = null)
     {
         var user = await CurrentUser();
         var party = await parties.GetUserParty(user);
         if (party.Creator.Id != user.Id) return Forbid();
         using var transaction = await db.Database.BeginTransactionAsync();
         // Claim this transition before touching play counts. A delayed SDK callback cannot skip a track.
-        if (await db.Parties.Where(p => p.Id == party.Id && p.PlaybackVersion == request.Version)
+        if (await db.Parties.Where(p => p.Id == party.Id && p.PlaybackVersion == version)
             .ExecuteUpdateAsync(set => set.SetProperty(p => p.PlaybackVersion, p => p.PlaybackVersion + 1)) != 1)
             return Conflict("Playback has already advanced. Refresh the queue.");
-        var next = local ? null : NextSong(party, PartyService.Ranked(party, await parties.Songs(party)).ToList());
+        var unavailable = unavailableIds?.Select(ids.FromHash).ToHashSet();
+        var next = local ? null : NextSong(party, PartyService.Ranked(party, await parties.Songs(party)).ToList(), unavailable);
         party.CurrentSongId = next?.SongId;
         if (next != null) next.PlayedTimes++;
         // ExecuteUpdate bypasses tracking; align the version before persisting the current song.
-        party.PlaybackVersion = request.Version + 1;
+        party.PlaybackVersion = version + 1;
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
-        return Ok(await Snapshot(party, user));
+        return Ok(await Snapshot(party, user, unavailable));
     }
 
     [HttpPost("leave")]

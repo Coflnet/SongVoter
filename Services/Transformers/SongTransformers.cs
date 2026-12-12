@@ -7,25 +7,15 @@ using Coflnet.SongVoter.Service;
 
 namespace Coflnet.SongVoter.Transformers
 {
-    public class SongTransformer
+    public class SongTransformer(IDService idService, MusicPlatforms music)
     {
-        private IDService iDService;
-
-        public SongTransformer(IDService iDService)
-        {
-            this.iDService = iDService;
-        }
-
         public Models.Song ToApiSong(DBModels.Song db)
         {
             if (db == null)
                 return null;
 
-            return new Models.Song()
-            {
-                Id = iDService.ToHash(db.Id),
-                Title = db.Title,
-                Occurences = db.ExternalSongs.Select(s => new Models.ExternalSong()
+            var occurrences = db.ExternalSongs.Where(s => music.SpotifyEnabled || s.Platform == Platforms.Youtube)
+                .Select(s => new Models.ExternalSong()
                 {
                     Artist = s.Artist,
                     ExternalId = s.ExternalId,
@@ -33,7 +23,15 @@ namespace Coflnet.SongVoter.Transformers
                     Thumbnail = s.ThumbnailUrl,
                     Title = s.Title,
                     DurationMs = (int)s.Duration.TotalMilliseconds
-                }).ToList()
+                }).ToList();
+            if (!music.SpotifyEnabled && occurrences.Count == 0)
+                return null;
+
+            return new Models.Song()
+            {
+                Id = idService.ToHash(db.Id),
+                Title = music.SpotifyEnabled ? db.Title : occurrences[0].Title,
+                Occurences = occurrences
             };
         }
 

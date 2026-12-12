@@ -36,7 +36,9 @@ public class MusicImportTests
                 body = new { items = Enumerable.Range(0, 40).Select(n => new { item = new { type = "track", id = n.ToString("D22"), name = $"Song {n}", artists = new[] { new { name = "Artist" } }, album = new { images = Array.Empty<object>() }, duration_ms = 180000, is_local = false, is_playable = true } }).ToArray(), next = (string)null };
             } else if (uri.AbsolutePath.EndsWith("/playlists")) body = new { items = new[] { new { id = "PL0123456789", snippet = new { title = "YouTube favourites" } } } };
             else if (uri.AbsolutePath.EndsWith("/playlistItems")) body = new { items = new[] { new { contentDetails = new { videoId = "dX3k_QDnzHE" } }, new { contentDetails = new { videoId = "dX3k_QDnzHE" } } } };
-            else if (uri.AbsolutePath.EndsWith("/videos")) body = new { items = new[] { new { id = "dX3k_QDnzHE", status = new { embeddable = true }, contentDetails = new { duration = "PT4M" }, snippet = new { title = "Midnight City", channelTitle = "M83", thumbnails = new { high = new { url = "https://i.ytimg.com/vi/dX3k_QDnzHE/hqdefault.jpg" } } } } } };
+            else if (uri.AbsolutePath.EndsWith("/videos")) body = new { items = new object[] {
+                new { id = "abcd1234567", status = new { embeddable = true }, contentDetails = new { contentRating = new { ytRating = "ytAgeRestricted" } } },
+                new { id = "dX3k_QDnzHE", status = new { embeddable = true }, contentDetails = new { duration = "PT4M" }, snippet = new { title = "Midnight City", channelTitle = "M83", thumbnails = new { high = new { url = "https://i.ytimg.com/vi/dX3k_QDnzHE/hqdefault.jpg" } } } } } };
             else throw new InvalidOperationException("Unexpected provider endpoint: " + uri.GetLeftPart(UriPartial.Path));
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
         }
@@ -64,7 +66,7 @@ public class MusicImportTests
         await using (var command = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin)) await command.ExecuteNonQueryAsync();
         try {
             var provider = new Provider();
-            await using var app = new App(new NpgsqlConnectionStringBuilder(connection) { Database = name }.ConnectionString, provider);
+            await using var app = new App(new NpgsqlConnectionStringBuilder(connection) { Database = name }.ConnectionString, provider, spotifyEnabled: true);
             using (var scope = app.Services.CreateScope()) await scope.ServiceProvider.GetRequiredService<SVContext>().Database.MigrateAsync();
             using var guest = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
             using var stranger = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });

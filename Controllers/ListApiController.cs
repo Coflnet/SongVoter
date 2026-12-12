@@ -11,10 +11,10 @@ using Microsoft.EntityFrameworkCore;
 namespace Coflnet.SongVoter.Controllers;
 
 [ApiController, Authorize, Route("api/lists")]
-public class ListApiController(SVContext db, IDService ids, PartyService parties, SongTransformer songs) : ControllerBase
+public class ListApiController(SVContext db, IDService ids, PartyService parties, SongTransformer songs, MusicPlatforms platforms) : ControllerBase
 {
     private object View(Playlist list) => new { id = ids.ToHash(list.Id), list.Title,
-        ownerId = ids.ToHash(list.Owner), songs = list.Songs.Select(songs.ToApiSong) };
+        ownerId = ids.ToHash(list.Owner), songs = list.Songs.Where(platforms.Allows).Select(songs.ToApiSong) };
 
     [HttpGet]
     public async Task<IActionResult> Get()
@@ -47,9 +47,9 @@ public class ListApiController(SVContext db, IDService ids, PartyService parties
         var list = await Find(listId);
         if (list == null) return NotFound();
         var song = await db.Songs.Include(s => s.ExternalSongs).FirstOrDefaultAsync(s => s.Id == ids.FromHash(songId.Id));
-        if (song == null) return NotFound("Song not found.");
+        if (song == null || !platforms.Allows(song)) return NotFound("Song not found.");
         if (list.Songs.All(s => s.Id != song.Id)) {
-            if (list.Songs.Count >= PartyService.FavouriteLimit) return BadRequest("Choose up to 30 favourites. Remove one to make room.");
+            if (list.Songs.Count(platforms.Allows) >= PartyService.FavouriteLimit) return BadRequest("Choose up to 30 favourites. Remove one to make room.");
             list.Songs.Add(song);
         }
         var user = await db.Users.FindAsync(ids.UserId(this));
@@ -70,7 +70,7 @@ public class ListApiController(SVContext db, IDService ids, PartyService parties
         var user = await db.Users.FindAsync(ids.UserId(this));
         var party = await parties.GetUserParty(user, true);
         if (party != null) {
-            var entry = (await parties.Songs(party)).FirstOrDefault(s => s.SongId == ids.FromHash(songId));
+            var entry = (await parties.Songs(party, includeUnavailable: true)).FirstOrDefault(s => s.SongId == ids.FromHash(songId));
             entry?.UpVoters.Remove(user);
         }
         await db.SaveChangesAsync();

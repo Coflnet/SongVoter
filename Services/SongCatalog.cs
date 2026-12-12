@@ -12,13 +12,13 @@ using Microsoft.Extensions.Logging;
 
 namespace Coflnet.SongVoter.Service;
 
-public class SongCatalog(SVContext db, IEnumerable<IMusicCatalog> providers, ILogger<SongCatalog> logger)
+public class SongCatalog(SVContext db, IEnumerable<IMusicCatalog> providers, ILogger<SongCatalog> logger, MusicPlatforms platforms)
 {
-    public static (Platforms Platform, string Id) ParseLink(string input)
+    public static (Platforms Platform, string Id) ParseLink(string input, bool spotifyEnabled = true)
     {
         if (Regex.IsMatch(input, "^spotify:track:[A-Za-z0-9]{22}$")) return (Platforms.Spotify, input.Split(':')[2]);
         if (!Uri.TryCreate(input, UriKind.Absolute, out var uri) || uri.Scheme != "https")
-            throw new ApiException(HttpStatusCode.BadRequest, "Paste a YouTube or Spotify song link.");
+            throw new ApiException(HttpStatusCode.BadRequest, spotifyEnabled ? "Paste a YouTube or Spotify song link." : "Paste a YouTube song link.");
         var parts = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
         string id = null;
         if (uri.Host is "open.spotify.com" && parts.Length >= 2 && parts[^2] == "track" && Regex.IsMatch(parts[^1], "^[A-Za-z0-9]{22}$"))
@@ -29,11 +29,13 @@ public class SongCatalog(SVContext db, IEnumerable<IMusicCatalog> providers, ILo
             else if (parts.Length == 2 && parts[0] is "shorts" or "embed" or "live") id = parts[1];
         }
         if (id != null && Regex.IsMatch(id, "^[A-Za-z0-9_-]{11}$")) return (Platforms.Youtube, id);
-        throw new ApiException(HttpStatusCode.BadRequest, "Use a link to a song or video on YouTube or Spotify.");
+        throw new ApiException(HttpStatusCode.BadRequest, spotifyEnabled ? "Use a link to a song or video on YouTube or Spotify." : "Use a link to a song or video on YouTube.");
     }
 
     public async Task<Song> Resolve(Platforms platform, string id)
     {
+        if (!platforms.SpotifyEnabled && platform == Platforms.Spotify)
+            throw new ApiException(HttpStatusCode.BadRequest, "Spotify is unavailable. Use a YouTube link.");
         var existing = await Find(platform, id);
         if (existing != null) return existing;
         var provider = providers.SingleOrDefault(p => p.Platform == platform && p.IsConfigured)
@@ -51,9 +53,15 @@ public class SongCatalog(SVContext db, IEnumerable<IMusicCatalog> providers, ILo
     public async Task<(List<Song> Songs, List<string> Warnings)> Search(string term)
     {
         var lookup = Lookup(term);
-        var found = await db.Songs.Where(s => s.Lookup.Contains(lookup)).Include(s => s.ExternalSongs).Take(20).ToListAsync();
+        var found = await db.Songs.Where(s => s.Lookup.Contains(lookup) &&
+            (platforms.SpotifyEnabled || s.ExternalSongs.Any(e => e.Platform == Platforms.Youtube)))
+            .Include(s => s.ExternalSongs).Take(20).ToListAsync();
+        if (!platforms.SpotifyEnabled)
+            found.RemoveAll(s => s.ExternalSongs.Any(e => e.Platform == Platforms.Spotify) &&
+                !s.ExternalSongs.Any(e => e.Platform == Platforms.Youtube && Lookup(e.Title + e.Artist + e.ExternalId).Contains(lookup)));
         var warnings = new List<string>();
         foreach (var provider in providers) {
+            if (!platforms.SpotifyEnabled && provider.Platform == Platforms.Spotify) continue;
             if (!provider.IsConfigured) { warnings.Add($"{provider.Platform} search is not connected yet."); continue; }
             try {
                 foreach (var external in await provider.Search(term)) {

@@ -21,6 +21,7 @@ public class YoutubeCatalog(IConfiguration configuration) : IMusicCatalog
         search.Q = term;
         search.Type = "video";
         search.VideoEmbeddable = SearchResource.ListRequest.VideoEmbeddableEnum.True__;
+        search.VideoSyndicated = SearchResource.ListRequest.VideoSyndicatedEnum.True__;
         search.MaxResults = 10;
         var result = await search.ExecuteAsync();
         return await Details(result.Items.Select(i => i.Id.VideoId).ToArray());
@@ -32,7 +33,8 @@ public class YoutubeCatalog(IConfiguration configuration) : IMusicCatalog
         var request = client.Videos.List("snippet,contentDetails,status");
         request.Id = string.Join(",", ids);
         var result = await request.ExecuteAsync();
-        return result.Items.Where(v => v.Status.Embeddable == true).Select(v => new ExternalSong {
+        return result.Items.Where(v => v.Status.Embeddable == true &&
+            v.ContentDetails.ContentRating?.YtRating != "ytAgeRestricted").Select(v => new ExternalSong {
             Platform = Platforms.Youtube, ExternalId = v.Id, Title = v.Snippet.Title,
             Artist = v.Snippet.ChannelTitle, ThumbnailUrl = (v.Snippet.Thumbnails.High ?? v.Snippet.Thumbnails.Default__)?.Url,
             Duration = System.Xml.XmlConvert.ToTimeSpan(v.ContentDetails.Duration)
