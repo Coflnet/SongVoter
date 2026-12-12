@@ -15,7 +15,7 @@ namespace Coflnet.SongVoter.Controllers;
 [ApiController, Authorize, Route("api/import"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public class ImportController(SVContext db, IDService ids, MusicImport music, SongCatalog catalog, PartyService parties, MusicPlatforms platforms) : ControllerBase
 {
-    public record ConnectRequest([Required, RegularExpression("^[a-f0-9]{64}$")] string Proof, bool Native, [RegularExpression("^(de|en)$")] string Language = "en");
+    public record ConnectRequest([Required, RegularExpression("^[a-f0-9]{64}$")] string Proof, bool Native, [RegularExpression("^(de|en)$")] string Language = "en", bool Playlist = false);
     public record CompleteRequest([Required, StringLength(100)] string State, [Required, RegularExpression("^[a-f0-9]{64}$")] string Proof,
         [Required, StringLength(100, MinimumLength = 43)] string Receipt);
     public record ImportRequest([StringLength(100)] string ListId, [StringLength(1000)] string Url);
@@ -35,7 +35,16 @@ public class ImportController(SVContext db, IDService ids, MusicImport music, So
     [HttpPost("{provider}/connect"), EnableRateLimiting("imports")]
     public async Task<IActionResult> Connect(string provider, ConnectRequest request)
     {
-        var result = await music.Start(await db.Users.FindAsync(ids.UserId(this)), provider, request.Proof, request.Native, request.Language ?? "en");
+        var user = await db.Users.FindAsync(ids.UserId(this));
+        int? partyId = null;
+        if (request.Playlist) {
+            if (provider != "youtube") return BadRequest("Saved playlists currently support YouTube.");
+            var party = await parties.GetUserParty(user);
+            if (party.Creator.Id != user.Id) return Forbid();
+            if (!party.SupportedPlatforms.HasFlag(Platforms.Youtube)) return BadRequest("Enable YouTube for this party.");
+            partyId = party.Id;
+        }
+        var result = await music.Start(user, provider, request.Proof, request.Native, request.Language ?? "en", partyId);
         return Ok(new { result.Url, result.State });
     }
 
@@ -56,7 +65,7 @@ public class ImportController(SVContext db, IDService ids, MusicImport music, So
         var platform = MusicImport.Platform(provider);
         // Also cancel unfinished authorizations owned by this profile. Other/legacy tokens are untouched.
         await db.Set<Oauth2Token>().Where(t => t.User.Id == ids.UserId(this) && t.Platform == platform &&
-            (t.ExternalId == MusicImport.Marker(provider) || t.ExternalId.StartsWith("songvoter-import-pending:"))).ExecuteDeleteAsync();
+            (t.ExternalId == MusicImport.Marker(provider) || t.ExternalId.StartsWith(MusicImport.ImportPendingPrefix))).ExecuteDeleteAsync();
         return NoContent();
     }
 

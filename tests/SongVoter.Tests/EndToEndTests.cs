@@ -156,6 +156,17 @@ public class EndToEndTests
             var advances = await Task.WhenAll(host.PostAsJsonAsync("/api/party/next", new { version = 3 }), host.PostAsJsonAsync("/api/party/next", new { version = 3 }));
             Assert.Single(advances, r => r.StatusCode == HttpStatusCode.OK);
             Assert.Single(advances, r => r.StatusCode == HttpStatusCode.Conflict);
+            const string observed = "/api/party/now-playing";
+            var report = new { version = 4, songId = guestId };
+            Assert.Equal(HttpStatusCode.Forbidden, (await guest.PostAsJsonAsync(observed, report)).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await host.PostAsJsonAsync(observed, new { version = 4, songId = "foreign" })).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await host.PostAsJsonAsync(observed, new { version = 4, songId = Str(spotify, "id") })).StatusCode);
+            var playing = await Json(await host.PostAsJsonAsync(observed, report));
+            Assert.Equal(guestId, playing["currentSong"]["id"].GetValue<string>());
+            Assert.Equal(HttpStatusCode.Conflict, (await host.PostAsJsonAsync(observed, report)).StatusCode);
+            var repeatedPlay = await Json(await host.PostAsJsonAsync(observed, new { version = 5, songId = guestId }));
+            Assert.True(JsonNode.DeepEquals(playing, repeatedPlay));
+            Assert.True(JsonNode.DeepEquals(playing["currentSong"], (await Json(await guest.GetAsync("/api/party")))["currentSong"]));
             await Json(await guest.PostAsync($"/api/party/removeVote/{guestId}", null));
             Assert.Equal(HttpStatusCode.NoContent, (await guest.PostAsync("/api/party/leave", null)).StatusCode);
             Assert.Equal(HttpStatusCode.NoContent, (await host.PostAsync("/api/party/leave", null)).StatusCode);

@@ -74,9 +74,15 @@ public class PartyService(SVContext db, MusicPlatforms platforms)
     {
         var party = await GetUserParty(user);
         if (party.Creator.Id == user.Id) {
+            using var transaction = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+            await MusicImport.DisconnectPlaylist(db, user.Id, party.Id);
             db.Invites.RemoveRange(await db.Invites.Where(i => i.Party == party).ToListAsync());
             db.Parties.Remove(party);
-        } else party.Members.Remove(user);
-        await db.SaveChangesAsync();
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        } else {
+            party.Members.Remove(user);
+            await db.SaveChangesAsync();
+        }
     }
 }

@@ -165,7 +165,13 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
     [HttpPost("local")]
     public Task<IActionResult> Local(AdvanceRequest request) => Advance(request.Version, local: true);
 
-    private async Task<IActionResult> Advance(int version, bool local, string[] unavailableIds = null)
+    public record PlayingRequest([Range(0, int.MaxValue)] int Version, [Required, MaxLength(64)] string SongId);
+
+    [HttpPost("now-playing")]
+    public Task<IActionResult> NowPlaying(PlayingRequest request) =>
+        Advance(request.Version, local: false, observed: ids.FromHash(request.SongId));
+
+    private async Task<IActionResult> Advance(int version, bool local, string[] unavailableIds = null, int? observed = null)
     {
         var user = await CurrentUser();
         var party = await parties.GetUserParty(user);
@@ -176,7 +182,18 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
             .ExecuteUpdateAsync(set => set.SetProperty(p => p.PlaybackVersion, p => p.PlaybackVersion + 1)) != 1)
             return Conflict("Playback has already advanced. Refresh the queue.");
         var unavailable = unavailableIds?.Select(ids.FromHash).ToHashSet();
-        var next = local ? null : NextSong(party, PartyService.Ranked(party, await parties.Songs(party)).ToList(), unavailable);
+        PartySong next = null;
+        if (observed != null) {
+            var songs = await parties.Songs(party);
+            next = songs.FirstOrDefault(s => s.SongId == observed);
+            if (next == null || !party.SupportedPlatforms.HasFlag(Platforms.Youtube) ||
+                !next.Song.ExternalSongs.Any(e => e.Platform == Platforms.Youtube))
+                return BadRequest("Choose a YouTube request in this party.");
+            // A pause, resume or reconnect is still the same play. Roll back the version claim.
+            if (party.CurrentSongId == observed) return Ok(await Snapshot(party, user));
+        } else if (!local) {
+            next = NextSong(party, PartyService.Ranked(party, await parties.Songs(party)).ToList(), unavailable);
+        }
         party.CurrentSongId = next?.SongId;
         if (next != null) next.PlayedTimes++;
         // ExecuteUpdate bypasses tracking; align the version before persisting the current song.

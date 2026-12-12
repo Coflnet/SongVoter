@@ -33,7 +33,8 @@ public class YoutubeCatalog(IConfiguration configuration) : IMusicCatalog
         var request = client.Videos.List("snippet,contentDetails,status");
         request.Id = string.Join(",", ids);
         var result = await request.ExecuteAsync();
-        return result.Items.Where(v => v.Status.Embeddable == true &&
+        // Prefer embeddable search results, but a direct request can play on YouTube itself.
+        return result.Items.Where(v => v.Status.PrivacyStatus is "public" or "unlisted" &&
             v.ContentDetails.ContentRating?.YtRating != "ytAgeRestricted").Select(v => new ExternalSong {
             Platform = Platforms.Youtube, ExternalId = v.Id, Title = v.Snippet.Title,
             Artist = v.Snippet.ChannelTitle, ThumbnailUrl = (v.Snippet.Thumbnails.High ?? v.Snippet.Thumbnails.Default__)?.Url,

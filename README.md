@@ -88,6 +88,38 @@ Configure only observed trusted proxy networks so authentication rate limits
 apply to client IPs. Limits are per process; add shared enforcement before
 scaling beyond the configured single replica.
 
+## Saved YouTube party playlist
+
+The host reports a request already playing in YouTube with `POST /api/party/now-playing`
+and `{ version, songId }`. The server accepts only YouTube songs in this party. Repeated
+observations leave the count unchanged. Use the existing `/api/party/local` transition
+to clear the selection without choosing the next song.
+
+The host can opt in to a dedicated private playlist for the current party.
+Use `POST /api/import/youtube/connect` with `playlist: true` alongside the
+usual `proof`, `native`, and `language` fields. Complete the same OAuth
+callback and receipt flow as imports. Playlist consent requests the
+[YouTube write scope](https://developers.google.com/youtube/data/reference/rest/v3/playlists/insert#authorization) and is stored separately from read-only import consent.
+
+| Host endpoint | Behavior |
+| --- | --- |
+| `GET /api/party/playlist/youtube` | Read connection status without contacting YouTube. |
+| `POST /api/party/playlist/youtube/sync` | Send `{}` to create the private playlist or update it from the server queue. |
+| `DELETE /api/party/playlist/youtube` | Stop syncing and remove SongVoter's write credentials. The playlist remains in YouTube. |
+
+Each endpoint returns `{ available, connected, playlistId }`. The playlist ID
+is assigned on the first successful creation. While the host is connected,
+the client requests sync when the party snapshot changes. The playlist holds
+up to 30 unique YouTube videos, with the current video first and positive-score
+songs ordered by the party's ranking. Sync leaves the current playlist item in
+place and changes only the entries or positions that need updating. It also
+checks that the linked playlist stays private.
+
+Ending a party clears its stored write credentials. The host can also manage
+Google's grant in their Google Account. Google-level revocation applies to
+the entire OAuth project, including any existing import consent.
+[Google token revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke)
+
 ## Extending and future priority boosts
 
 `IMusicCatalog` resolves/searches metadata for one platform. `SongCatalog`
