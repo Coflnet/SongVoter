@@ -199,17 +199,29 @@ test('live YouTube playlist imports after QR join and persists without searching
     const data = await result.json();
     expect(data.added).toBeGreaterThan(1);
     expect(data.total).toBeLessThanOrEqual(30);
-    await expect(page.getByRole('button',{name:'Meine Favoriten nutzen',exact:true})).toBeVisible();
+    const saved = page.getByRole('button', {name:'Meine Favoriten nutzen', exact:true});
+    // Flutter only builds controls near the viewport. A full playlist spans several screens.
+    async function showSaved() {
+      await page.getByRole('button', {name:'Stimme zurücknehmen', exact:true}).first().waitFor({timeout:45000});
+      const {width, height} = page.viewportSize();
+      await page.mouse.move(width / 2, height / 2);
+      await expect(async () => {
+        if (!await saved.isVisible()) await page.mouse.wheel(0, height * 0.8);
+        await expect(saved).toBeVisible({timeout:500});
+      }).toPass({timeout:12000, intervals:[100]});
+    }
+    await showSaved();
     let queue = await (await host.get('/api/party')).json();
     expect(queue.queue).toHaveLength(data.total);
     expect(queue.members).toBe(2);
     expect(queue.queue.reduce((sum,song) => sum + song.score,0)).toBeLessThan(1.02);
     await page.reload();
     await semantics(page);
+    await showSaved();
     const reused = page.waitForResponse(response => response.url().endsWith('/api/party/add') && response.request().method() === 'POST');
-    await page.getByRole('button',{name:'Meine Favoriten nutzen',exact:true}).click({timeout:45000});
+    await saved.click();
     expect((await reused).ok()).toBeTruthy();
-    await expect(page.getByRole('button',{name:'Meine Favoriten nutzen',exact:true})).toBeEnabled();
+    await expect(saved).toBeEnabled();
     queue = await (await host.get('/api/party')).json();
     expect(queue.queue).toHaveLength(data.total);
     await page.screenshot({path:'test-results/live-german-playlist-import.png'});
