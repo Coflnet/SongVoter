@@ -24,6 +24,7 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
     private async Task<object> Snapshot(Party party, User user)
     {
         var songs = await parties.Songs(party);
+        var ranked = PartyService.Ranked(party, songs).ToList();
         var invite = await db.Invites.Where(i => i.Party == party && i.ValidUntil > DateTime.UtcNow).OrderByDescending(i => i.ValidUntil).FirstOrDefaultAsync();
         return new {
             id = ids.ToHash(party.Id), party.Name, ownerId = ids.ToHash(party.Creator.Id),
@@ -31,13 +32,26 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
             joinUrl = invite == null ? null : $"https://songvoter.party/join/{invite.Code}",
             code = invite?.Code, version = party.PlaybackVersion,
             currentSong = transformer.ToApiSong(songs.FirstOrDefault(s => s.SongId == party.CurrentSongId)?.Song),
-            queue = PartyService.Ranked(party, songs).Select(s => new {
+            nextSong = transformer.ToApiSong(NextSong(party, ranked)?.Song),
+            queue = ranked.Select(s => new {
                 song = transformer.ToApiSong(s.Song), score = Math.Round(PartyService.Score(s, party, songs), 3),
                 votes = s.UpVoters.Count(u => u.Id == party.Creator.Id || party.Members.Any(m => m.Id == u.Id)),
                 favourite = s.UpVoters.Any(u => u.Id == user.Id), played = s.PlayedTimes,
                 playable = s.Song.ExternalSongs.Any(e => party.SupportedPlatforms.HasFlag(e.Platform))
             })
         };
+    }
+
+    private static PartySong NextSong(Party party, IReadOnlyCollection<PartySong> ranked)
+    {
+        PartySong repeat = null;
+        foreach (var song in ranked) {
+            if (!song.Song.ExternalSongs.Any(e => party.SupportedPlatforms.HasFlag(e.Platform))
+                || PartyService.Score(song, party, ranked) <= 0) continue;
+            if (song.SongId != party.CurrentSongId) return song;
+            repeat = song;
+        }
+        return repeat;
     }
 
     private Invite NewInvite(Party party, User owner) => new() {
@@ -142,7 +156,12 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
     }
 
     [HttpPost("next")]
-    public async Task<IActionResult> Next(AdvanceRequest request)
+    public Task<IActionResult> Next(AdvanceRequest request) => Advance(request, local: false);
+
+    [HttpPost("local")]
+    public Task<IActionResult> Local(AdvanceRequest request) => Advance(request, local: true);
+
+    private async Task<IActionResult> Advance(AdvanceRequest request, bool local)
     {
         var user = await CurrentUser();
         var party = await parties.GetUserParty(user);
@@ -152,10 +171,7 @@ public class PartyController(SVContext db, IDService ids, SongTransformer transf
         if (await db.Parties.Where(p => p.Id == party.Id && p.PlaybackVersion == request.Version)
             .ExecuteUpdateAsync(set => set.SetProperty(p => p.PlaybackVersion, p => p.PlaybackVersion + 1)) != 1)
             return Conflict("Playback has already advanced. Refresh the queue.");
-        var songs = await parties.Songs(party);
-        var candidates = PartyService.Ranked(party, songs).Where(s =>
-            s.Song.ExternalSongs.Any(e => party.SupportedPlatforms.HasFlag(e.Platform)) && PartyService.Score(s, party, songs) > 0).ToList();
-        var next = candidates.FirstOrDefault(s => s.SongId != party.CurrentSongId) ?? candidates.FirstOrDefault();
+        var next = local ? null : NextSong(party, PartyService.Ranked(party, await parties.Songs(party)).ToList());
         party.CurrentSongId = next?.SongId;
         if (next != null) next.PlayedTimes++;
         // ExecuteUpdate bypasses tracking; align the version before persisting the current song.

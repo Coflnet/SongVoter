@@ -123,6 +123,7 @@ public class EndToEndTests
             await Json(await guest.PostAsync($"/api/party/{code}/join", null)); // Idempotent join.
             Assert.Equal(HttpStatusCode.NotFound, (await stranger.GetAsync("/api/party")).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await guest.PostAsJsonAsync("/api/party/next", new { version = 0 })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await guest.PostAsJsonAsync("/api/party/local", new { version = 0 })).StatusCode);
             var guestSong = await Json(await guest.PostAsJsonAsync("/api/songs/import", new { url = "https://youtu.be/aqz-KE-bpKQ" }));
             var guestId = Str(guestSong, "id");
             party = await Json(await guest.PostAsJsonAsync("/api/party/add", new[] { guestId }));
@@ -136,10 +137,22 @@ public class EndToEndTests
             party = await Json(await host.PostAsJsonAsync("/api/party/next", new { version = 0 }));
             Assert.Equal(id, party["currentSong"]["id"].GetValue<string>());
             Assert.Equal(HttpStatusCode.Conflict, (await host.PostAsJsonAsync("/api/party/next", new { version = 0 })).StatusCode);
-            party = await Json(await host.PostAsJsonAsync("/api/party/next", new { version = 1 }));
-            Assert.Equal(guestId, party["currentSong"]["id"].GetValue<string>());
+            var beforeLocal = await Json(await guest.GetAsync("/api/party"));
+            Assert.Equal(HttpStatusCode.Conflict, (await host.PostAsJsonAsync("/api/party/local", new { version = 0 })).StatusCode);
+            party = await Json(await host.PostAsJsonAsync("/api/party/local", new { version = 1 }));
+            Assert.Equal(2, party["version"].GetValue<int>());
+            Assert.Null(party["currentSong"]);
+            Assert.Equal(HttpStatusCode.Conflict, (await host.PostAsJsonAsync("/api/party/local", new { version = 1 })).StatusCode);
+            var afterLocal = await Json(await guest.GetAsync("/api/party"));
+            Assert.Equal(2, afterLocal["version"].GetValue<int>());
+            Assert.Null(afterLocal["currentSong"]);
+            Assert.True(JsonNode.DeepEquals(beforeLocal["queue"], afterLocal["queue"]));
+            var preview = afterLocal["nextSong"]["id"].GetValue<string>();
+            Assert.Equal(guestId, preview);
+            party = await Json(await host.PostAsJsonAsync("/api/party/next", new { version = 2 }));
+            Assert.Equal(preview, party["currentSong"]["id"].GetValue<string>());
             // Concurrent end callbacks cannot advance twice.
-            var advances = await Task.WhenAll(host.PostAsJsonAsync("/api/party/next", new { version = 2 }), host.PostAsJsonAsync("/api/party/next", new { version = 2 }));
+            var advances = await Task.WhenAll(host.PostAsJsonAsync("/api/party/next", new { version = 3 }), host.PostAsJsonAsync("/api/party/next", new { version = 3 }));
             Assert.Single(advances, r => r.StatusCode == HttpStatusCode.OK);
             Assert.Single(advances, r => r.StatusCode == HttpStatusCode.Conflict);
             await Json(await guest.PostAsync($"/api/party/removeVote/{guestId}", null));

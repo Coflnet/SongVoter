@@ -15,7 +15,7 @@ test('landing loads without authentication and joins directly from an invite', a
     await page.screenshot({ path: `test-results/landing-${width}.png`, fullPage: true });
   }
   await page.getByText('Does everyone need an app?', { exact: true }).click();
-  await expect(page.getByText('Only the host needs the Android app.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Guests join with any modern phone browser.', { exact: false })).toBeVisible();
   const invite = page.getByLabel('Party code or invite link');
   await invite.fill('https://unrelated.example/123456789abc');
   await page.getByRole('button', { name: 'Let me in' }).click();
